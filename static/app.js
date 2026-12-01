@@ -3,6 +3,7 @@ let config;
 let liveGpsWatch;
 let adminSearchTimer;
 let routePreviewToken = 0;
+let pickupRouteLoadToken = 0;
 let pendingApiRequests = 0;
 let lastUserRequestsSnapshot = null;
 let adminLoadToken = 0;
@@ -498,13 +499,23 @@ async function loadUser() {
     $("#userRequests").innerHTML = '<div class="request-skeleton" aria-label="Loading active requests"><span></span><span></span><span></span></div>';
     $("#userHistory").innerHTML = '<div class="request-skeleton" aria-label="Loading request history"><span></span><span></span></div>';
   }
-  const requests = await api("/api/my-requests");
+  const [requests, pickupPlan] = await Promise.all([
+    api("/api/my-requests"),
+    api("/api/my-pickup-route"),
+  ]);
   const snapshot = JSON.stringify(requests);
-  if (snapshot === lastUserRequestsSnapshot) return;
-  lastUserRequestsSnapshot = snapshot;
-  updateOverview("user", requests);
-  $("#userRequests").innerHTML = requestTable(requests.filter((item) => !["Completed", "Rejected"].includes(item.status)), false, "You have no active requests. Submit a collection request above to get started.");
-  $("#userHistory").innerHTML = requestTable(requests.filter((item) => ["Completed", "Rejected"].includes(item.status)), false, "Completed or rejected requests will appear here once they are closed.");
+  if (snapshot !== lastUserRequestsSnapshot) {
+    lastUserRequestsSnapshot = snapshot;
+    updateOverview("user", requests);
+    $("#userRequests").innerHTML = requestTable(requests.filter((item) => !["Completed", "Rejected"].includes(item.status)), false, "You have no active requests. Submit a collection request above to get started.");
+    $("#userHistory").innerHTML = requestTable(requests.filter((item) => ["Completed", "Rejected"].includes(item.status)), false, "Completed or rejected requests will appear here once they are closed.");
+  }
+  const mapRoute = await EcoRouteMap.showResidentPickupRoute(pickupPlan, config.hubs);
+  const queuePositions = pickupPlan.stops.map((stop) => `#${stop.queue_position}`).join(", ");
+  const summary = pickupPlan.stops.length
+    ? `Your approved pickup${pickupPlan.stops.length === 1 ? " is" : "s are"} on the current dispatch plan at ${pickupPlan.starting_hub} · queue position${pickupPlan.stops.length === 1 ? "" : "s"} ${queuePositions}.`
+    : `The current dispatch plan starts at ${pickupPlan.starting_hub}; none of your approved pickups are on it yet.`;
+  $("#userPickupRouteSummary").textContent = `${summary} ${mapRoute.message}`.trim();
 }
 
 async function loadAdmin() {
@@ -617,17 +628,24 @@ function renderHubList() {
 }
 
 async function loadPickupRoute() {
+  const token = ++pickupRouteLoadToken;
   const route = await api("/api/admin/pickup-route");
+  if (token !== pickupRouteLoadToken) return;
   $("#pickupRouteSort").value = route.sort_by;
   $("#pickupRouteStart").value = route.starting_hub;
   const sortLabel = route.sort_by === "hazard" ? "highest hazard first" : "nearest stop first";
-  $("#pickupRouteSummary").textContent = route.stops.length
-    ? `${route.stops.length} approved pickup${route.stops.length === 1 ? "" : "s"} · ${sortLabel} · from ${route.starting_hub} · approximately ${route.estimated_total_distance_km} km / ${route.estimated_total_minutes} min`
-    : `No approved pickups yet. The route will start at ${route.starting_hub}.`;
   $("#pickupRouteStops").innerHTML = route.stops.length
     ? route.stops.map((stop) => `<div class="pickup-route-stop"><span><span class="pickup-route-number">${stop.queue_position}</span>${escapeHtml(stop.request_number || stop.item)}<small>${escapeHtml(stop.name)} · Hazard ${stop.hazard}/5</small></span><strong>ETA ~${stop.eta_minutes} min</strong></div>`).join("")
     : "";
-  EcoRouteMap.showPickupRoute(route, config.hubs);
+  const mapRoute = await EcoRouteMap.showPickupRoute(route, config.hubs);
+  if (token !== pickupRouteLoadToken) return;
+  const summary = route.stops.length
+    ? `${route.stops.length} approved pickup${route.stops.length === 1 ? "" : "s"} assigned to this hub · ${sortLabel} · from ${route.starting_hub} · estimated ${route.estimated_total_distance_km} km straight-line / ${route.estimated_total_minutes} min`
+    : `No approved pickups assigned to ${route.starting_hub}.`;
+  const excluded = route.excluded_pickup_count
+    ? ` ${route.excluded_pickup_count} pickup${route.excluded_pickup_count === 1 ? "" : "s"} nearest to other hubs excluded.`
+    : "";
+  $("#pickupRouteSummary").textContent = `${summary}${excluded} ${mapRoute.message}`.trim();
 }
 
 async function authenticate(url, payload) {

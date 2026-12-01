@@ -124,6 +124,9 @@ def distance_km(latitude, longitude, hub_latitude, hub_longitude):
 
 def nearest_hub(latitude, longitude, hubs):
     """Find the nearest hub by recursively dividing the candidates in half."""
+    if not hubs:
+        raise ValueError("At least one hub is required")
+
     def closest_in_range(candidates):
         if len(candidates) == 1:
             return candidates[0]
@@ -145,7 +148,7 @@ def build_pickup_route(requests, hubs, settings):
     """Order approved pickups from a hub and estimate each stop's arrival time."""
     starting_hub = settings["starting_hub"]
     current = hubs[starting_hub]
-    remaining = [
+    eligible = [
         item for item in requests
         if item.get("method") == "pickup"
         and item.get("status") == "Approved"
@@ -154,6 +157,11 @@ def build_pickup_route(requests, hubs, settings):
         and -90 <= item["latitude"] <= 90
         and -180 <= item["longitude"] <= 180
     ]
+    remaining = [
+        item for item in eligible
+        if nearest_hub(item["latitude"], item["longitude"], hubs)["name"] == starting_hub
+    ]
+    excluded_pickup_count = len(eligible) - len(remaining)
     stops = []
     elapsed_minutes = 0
     total_distance = 0.0
@@ -190,6 +198,7 @@ def build_pickup_route(requests, hubs, settings):
     return {
         "sort_by": settings["sort_by"],
         "starting_hub": starting_hub,
+        "excluded_pickup_count": excluded_pickup_count,
         "stops": stops,
         "estimated_total_minutes": elapsed_minutes,
         "estimated_total_distance_km": round(total_distance, 2),

@@ -519,7 +519,7 @@ async function savePickupRouteSettings(fetchImpl, env, settings) {
 
 function buildPickupRoute(requests, hubs, settings) {
   let current = hubs.get(settings.starting_hub);
-  const remaining = requests.filter((item) =>
+  const eligible = requests.filter((item) =>
     item.method === "pickup"
     && item.status === "Approved"
     && Number.isFinite(item.latitude)
@@ -528,6 +528,9 @@ function buildPickupRoute(requests, hubs, settings) {
     && item.latitude <= 90
     && item.longitude >= -180
     && item.longitude <= 180);
+  const remaining = eligible.filter((item) =>
+    nearestHub(item.latitude, item.longitude, hubs).name === settings.starting_hub);
+  const excludedPickupCount = eligible.length - remaining.length;
   const stops = [];
   let elapsedMinutes = 0;
   let totalDistance = 0;
@@ -569,6 +572,7 @@ function buildPickupRoute(requests, hubs, settings) {
   return {
     sort_by: settings.sort_by,
     starting_hub: settings.starting_hub,
+    excluded_pickup_count: excludedPickupCount,
     stops,
     estimated_total_minutes: elapsedMinutes,
     estimated_total_distance_km: Number(totalDistance.toFixed(2)),
@@ -1031,6 +1035,21 @@ async function handleApi(request, fetchImpl, env) {
     return response(requests
       .filter((item) => item.user === session.user_id)
       .map((item) => publicRequest(withPickupQueueDetails(item, stops, settings))));
+  }
+
+  if (path === "/api/my-pickup-route" && method === "GET") {
+    requireUser(session, "user");
+    const hubData = await loadHubs(fetchImpl, env);
+    const requests = await allRequests(fetchImpl, env);
+    const settings = await loadPickupRouteSettings(fetchImpl, env, hubData.hubs);
+    const route = buildPickupRoute(requests, hubData.hubs, settings);
+    const ownRequestIds = new Set(
+      requests.filter((item) => item.user === session.user_id).map((item) => item.id),
+    );
+    return response({
+      starting_hub: route.starting_hub,
+      stops: route.stops.filter((stop) => ownRequestIds.has(stop.id)),
+    });
   }
 
   if (path === "/api/admin/pickup-route" && ["GET", "POST"].includes(method)) {

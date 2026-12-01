@@ -182,6 +182,9 @@ test("protected API routes require a valid session", async () => {
   const result = await handler(makeRequest("/api/my-requests"));
   assert.equal(result.status, 401);
   assert.deepEqual(await result.json(), { error: "Login required" });
+  const pickupRoute = await handler(makeRequest("/api/my-pickup-route"));
+  assert.equal(pickupRoute.status, 401);
+  assert.deepEqual(await pickupRoute.json(), { error: "Login required" });
 });
 
 test("login issues a signed cookie that authorizes the user's request list", async () => {
@@ -191,6 +194,12 @@ test("login issues a signed cookie that authorizes the user's request list", asy
   const result = await handler(makeRequest("/api/my-requests", { cookie }));
   assert.equal(result.status, 200);
   assert.deepEqual(await result.json(), []);
+  const pickupRoute = await handler(makeRequest("/api/my-pickup-route", { cookie }));
+  assert.equal(pickupRoute.status, 200);
+  assert.deepEqual(await pickupRoute.json(), {
+    starting_hub: "Batangas City",
+    stops: [],
+  });
 });
 
 test("password recovery sends a generic email response and accepts the recovery token", async () => {
@@ -256,12 +265,30 @@ test("admin dispatch plan orders approved pickups and returns queue ETAs to resi
           created_at: "2026-11-20T10:00:00Z",
         },
       },
+      {
+        id: "other-resident-stop",
+        owner_id: "another-user-id",
+        data: {
+          id: "other-resident-stop",
+          request_number: "PU-0003",
+          name: "Another Resident",
+          item: "Mouse",
+          method: "pickup",
+          hazard: 2,
+          status: "Approved",
+          latitude: 14.94,
+          longitude: 120.91,
+          created_at: "2026-11-20T11:00:00Z",
+        },
+      },
     ],
   });
   const handler = createHandler({ env, fetchImpl });
   const adminCookie = await login(handler, "admin@example.com");
   const initial = await handler(makeRequest("/api/admin/pickup-route", { cookie: adminCookie }));
-  assert.equal((await initial.json()).stops[0].id, "near-stop");
+  const initialRoute = await initial.json();
+  assert.deepEqual(initialRoute.stops.map((stop) => stop.id), ["near-stop"]);
+  assert.equal(initialRoute.excluded_pickup_count, 2);
 
   const updated = await handler(makeRequest("/api/admin/pickup-route", {
     method: "POST",
@@ -271,7 +298,8 @@ test("admin dispatch plan orders approved pickups and returns queue ETAs to resi
   assert.equal(updated.status, 200);
   const route = await updated.json();
   assert.equal(route.starting_hub, "Bulacan Baliwag");
-  assert.deepEqual(route.stops.map((stop) => stop.id), ["hazard-stop", "near-stop"]);
+  assert.deepEqual(route.stops.map((stop) => stop.id), ["hazard-stop", "other-resident-stop"]);
+  assert.equal(route.excluded_pickup_count, 1);
   assert.equal(store.settings[0].data.sort_by, "hazard");
 
   const residentCookie = await login(handler);
@@ -281,6 +309,10 @@ test("admin dispatch plan orders approved pickups and returns queue ETAs to resi
   assert.equal(hazardRequest.queue_position, 1);
   assert.equal(typeof hazardRequest.eta_minutes, "number");
   assert.equal(hazardRequest.starting_hub, "Bulacan Baliwag");
+  const privateRoute = await handler(makeRequest("/api/my-pickup-route", { cookie: residentCookie }));
+  const residentRoute = await privateRoute.json();
+  assert.equal(residentRoute.starting_hub, "Bulacan Baliwag");
+  assert.deepEqual(residentRoute.stops.map((stop) => stop.id), ["hazard-stop"]);
 });
 
 test("session activity refresh extends active sessions and rejects idle sessions", async () => {

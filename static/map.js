@@ -5,6 +5,12 @@ const EcoRouteMap = (() => {
   let requestMap;
   let pickupRouteMap;
   let pickupRouteLine;
+  let pickupRouteRequestId = 0;
+  let pickupRouteController;
+  let residentPickupMap;
+  let residentPickupLine;
+  let residentPickupRouteRequestId = 0;
+  let residentPickupRouteController;
   let userPin;
   let adminPin;
   let requestLocationMarker;
@@ -12,6 +18,7 @@ const EcoRouteMap = (() => {
   let adminHubMarkers = [];
   let requestHubMarkers = [];
   let pickupRouteMarkers = [];
+  let residentPickupMarkers = [];
   const logoUrl = new URL("ecoroute-logo.png", document.currentScript.src).href;
   const hubIcon = L.icon({
     iconUrl: logoUrl,
@@ -59,6 +66,31 @@ const EcoRouteMap = (() => {
       return;
     }
     map.flyTo(point, zoom, { duration });
+  }
+
+  async function requestRoadPoints(points, signal) {
+    const coordinates = points.map(([latitude, longitude]) => `${longitude},${latitude}`).join(";");
+    const response = await fetch(
+      `https://router.project-osrm.org/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=false`,
+      { signal },
+    );
+    if (!response.ok) {
+      throw new Error(`Routing service returned ${response.status}`);
+    }
+    const result = await response.json();
+    const roadPoints = result.routes?.[0]?.geometry?.coordinates;
+    if (!Array.isArray(roadPoints) || roadPoints.length < 2
+      || roadPoints.some((point) => !Array.isArray(point)
+        || point.length < 2
+        || !Number.isFinite(point[0])
+        || !Number.isFinite(point[1])
+        || point[0] < -180
+        || point[0] > 180
+        || point[1] < -90
+        || point[1] > 90)) {
+      throw new Error("Routing service returned no road geometry");
+    }
+    return roadPoints.map(([longitude, latitude]) => [latitude, longitude]);
   }
 
   function initUserMap(hubs, onPin) {
@@ -163,7 +195,9 @@ const EcoRouteMap = (() => {
     addTiles(pickupRouteMap);
   }
 
-  function showPickupRoute(route, hubs) {
+  async function showPickupRoute(route, hubs) {
+    const requestId = ++pickupRouteRequestId;
+    if (pickupRouteController) pickupRouteController.abort();
     initPickupRouteMap();
     pickupRouteMarkers.forEach((marker) => marker.remove());
     pickupRouteMarkers = [];
@@ -171,7 +205,7 @@ const EcoRouteMap = (() => {
     pickupRouteLine = null;
 
     const startHub = hubs.find((hub) => hub.name === route.starting_hub);
-    if (!startHub) return;
+    if (!startHub) return { source: "none", message: "Starting hub unavailable." };
     const start = [startHub.latitude, startHub.longitude];
     pickupRouteMarkers.push(
       L.marker(start, { icon: hubIcon, title: startHub.name })
@@ -214,6 +248,139 @@ const EcoRouteMap = (() => {
     } else {
       moveTo(pickupRouteMap, start, 11, 0.5);
     }
+
+    if (points.length < 2) {
+      return { source: "none", message: "" };
+    }
+
+    if (points.length > 100) {
+      return {
+        source: "straight-line",
+        message: "Road routing supports up to 100 route points; showing straight-line segments.",
+      };
+    }
+
+    const controller = new AbortController();
+    pickupRouteController = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      if (requestId !== pickupRouteRequestId) return { source: "stale", message: "" };
+      const leafletRoadPoints = await requestRoadPoints(points, controller.signal);
+      if (requestId !== pickupRouteRequestId) return { source: "stale", message: "" };
+      if (pickupRouteLine) pickupRouteLine.remove();
+      pickupRouteLine = L.polyline(
+        leafletRoadPoints,
+        { color: "#388e3c", weight: 5, opacity: 0.9 },
+      ).addTo(pickupRouteMap);
+      pickupRouteMap.fitBounds(leafletRoadPoints, { padding: [24, 24], maxZoom: 12 });
+      return { source: "road", message: "Road-following route shown." };
+    } catch (error) {
+      if (requestId !== pickupRouteRequestId) return { source: "stale", message: "" };
+      return {
+        source: "straight-line",
+        message: "Road routing is unavailable; showing straight-line segments.",
+      };
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  }
+
+  async function showResidentPickupRoute(route, hubs) {
+    const requestId = ++residentPickupRouteRequestId;
+    if (residentPickupRouteController) residentPickupRouteController.abort();
+    if (!residentPickupMap) {
+      residentPickupMap = createMap("userPickupRouteMap");
+      addTiles(residentPickupMap);
+    }
+    residentPickupMarkers.forEach((marker) => marker.remove());
+    residentPickupMarkers = [];
+    if (residentPickupLine) residentPickupLine.remove();
+    residentPickupLine = null;
+
+    const startHub = hubs.find((hub) => hub.name === route.starting_hub);
+    if (!startHub) {
+      return { source: "none", message: "The active dispatch hub is unavailable." };
+    }
+    const start = [startHub.latitude, startHub.longitude];
+    residentPickupMarkers.push(
+      L.marker(start, { icon: hubIcon, title: startHub.name })
+        .addTo(residentPickupMap)
+        .bindPopup(`Dispatch hub: ${popupText(startHub.name)}`),
+    );
+    const stops = route.stops.filter((stop) =>
+      Number.isFinite(stop.latitude)
+      && Number.isFinite(stop.longitude)
+      && stop.latitude >= -90
+      && stop.latitude <= 90
+      && stop.longitude >= -180
+      && stop.longitude <= 180)
+      .sort((first, second) => first.queue_position - second.queue_position);
+    const points = [start];
+    stops.forEach((stop) => {
+      const point = [stop.latitude, stop.longitude];
+      points.push(point);
+      const icon = L.divIcon({
+        className: "pickup-route-marker",
+        html: `<span class="pickup-route-number">${stop.queue_position}</span>`,
+        iconSize: [30, 30],
+        iconAnchor: [15, 15],
+      });
+      residentPickupMarkers.push(
+        L.marker(point, {
+          icon,
+          title: `Your pickup · Stop ${stop.queue_position}`,
+        }).addTo(residentPickupMap).bindPopup(
+          `Your pickup · Stop ${stop.queue_position}`
+          + `<br>ETA ~${stop.eta_minutes} min`,
+        ),
+      );
+    });
+
+    if (points.length > 1) {
+      residentPickupLine = L.polyline(points, {
+        color: "#388e3c",
+        weight: 4,
+        opacity: 0.8,
+        dashArray: "8 8",
+      }).addTo(residentPickupMap);
+      residentPickupMap.fitBounds(points, { padding: [24, 24], maxZoom: 12 });
+    } else {
+      moveTo(residentPickupMap, start, 11, 0.5);
+    }
+    residentPickupMap.invalidateSize({ pan: false });
+
+    if (points.length < 2) {
+      return { source: "none", message: "No pickup from your account is on the current dispatch plan." };
+    }
+    if (points.length > 100) {
+      return {
+        source: "straight-line",
+        message: "Road routing supports up to 100 route points; showing straight-line segments.",
+      };
+    }
+
+    const controller = new AbortController();
+    residentPickupRouteController = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      const roadPoints = await requestRoadPoints(points, controller.signal);
+      if (requestId !== residentPickupRouteRequestId) return { source: "stale", message: "" };
+      if (residentPickupLine) residentPickupLine.remove();
+      residentPickupLine = L.polyline(
+        roadPoints,
+        { color: "#388e3c", weight: 5, opacity: 0.9 },
+      ).addTo(residentPickupMap);
+      residentPickupMap.fitBounds(roadPoints, { padding: [24, 24], maxZoom: 12 });
+      return { source: "road", message: "Road directions to your pickups shown." };
+    } catch (error) {
+      if (requestId !== residentPickupRouteRequestId) return { source: "stale", message: "" };
+      return {
+        source: "straight-line",
+        message: "Road routing is unavailable; showing straight-line segments.",
+      };
+    } finally {
+      window.clearTimeout(timeout);
+    }
   }
 
   function setAdminPin(latitude, longitude, onPin) {
@@ -242,6 +409,7 @@ const EcoRouteMap = (() => {
     showRequestLocation,
     initPickupRouteMap,
     showPickupRoute,
+    showResidentPickupRoute,
     setAdminPin,
   };
 })();

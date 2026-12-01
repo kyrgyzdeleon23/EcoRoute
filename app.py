@@ -661,6 +661,25 @@ def my_requests():
     ])
 
 
+@app.route("/api/my-pickup-route")
+@protected("user")
+def my_pickup_route():
+    load_hubs()
+    requests = all_requests()
+    route = pickup_route_for(requests)
+    own_request_ids = {
+        item["id"] for item in requests
+        if item.get("user") == session["user_id"]
+    }
+    return jsonify({
+        "starting_hub": route["starting_hub"],
+        "stops": [
+            stop for stop in route["stops"]
+            if stop["id"] in own_request_ids
+        ],
+    })
+
+
 @app.route("/api/admin/requests")
 @protected("admin")
 def admin_requests():

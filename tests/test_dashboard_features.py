@@ -134,10 +134,11 @@ class DashboardFeatureTests(unittest.TestCase):
     def test_admin_dispatch_plan_orders_pickups_and_updates_resident_eta(self):
         nearby_id = str(uuid.uuid4())
         hazard_id = str(uuid.uuid4())
-        self.request_ids.extend((nearby_id, hazard_id))
+        other_resident_id = str(uuid.uuid4())
+        self.request_ids.extend((nearby_id, hazard_id, other_resident_id))
         app_module.REQUESTS[nearby_id] = {
             "id": nearby_id,
-            "user": self.user_id,
+            "user": "another-resident",
             "name": "Test Resident",
             "item": "Keyboard",
             "method": "pickup",
@@ -159,22 +160,36 @@ class DashboardFeatureTests(unittest.TestCase):
             "longitude": 120.9,
             "created_at": "2026-11-20T10:00:00+00:00",
         }
+        app_module.REQUESTS[other_resident_id] = {
+            "id": other_resident_id,
+            "user": "another-resident",
+            "name": "Another Resident",
+            "item": "Mouse",
+            "method": "pickup",
+            "hazard": 2,
+            "status": "Approved",
+            "latitude": 14.94,
+            "longitude": 120.91,
+            "created_at": "2026-11-20T11:00:00+00:00",
+        }
         with self.client.session_transaction() as session:
             session["role"] = "admin"
 
         nearby_route = self.client.get("/api/admin/pickup-route")
         self.assertEqual(nearby_route.status_code, 200)
         self.assertEqual(nearby_route.get_json()["stops"][0]["id"], nearby_id)
+        self.assertEqual(nearby_route.get_json()["excluded_pickup_count"], 2)
 
         hazard_route = self.client.post(
             "/api/admin/pickup-route",
-            json={"sort_by": "hazard", "starting_hub": "Batangas City"},
+            json={"sort_by": "hazard", "starting_hub": "Bulacan Baliwag"},
         )
         self.assertEqual(hazard_route.status_code, 200)
         self.assertEqual(
             [stop["id"] for stop in hazard_route.get_json()["stops"]],
-            [hazard_id, nearby_id],
+            [hazard_id, other_resident_id],
         )
+        self.assertEqual(hazard_route.get_json()["excluded_pickup_count"], 1)
 
         with self.client.session_transaction() as session:
             session["role"] = "user"
@@ -183,6 +198,9 @@ class DashboardFeatureTests(unittest.TestCase):
         self.assertEqual(hazard_request["queue_position"], 1)
         self.assertIsInstance(hazard_request["eta_minutes"], int)
         self.assertEqual(hazard_request["dispatch_sort"], "hazard")
+        pickup_plan = self.client.get("/api/my-pickup-route").get_json()
+        self.assertEqual(pickup_plan["starting_hub"], "Bulacan Baliwag")
+        self.assertEqual([stop["id"] for stop in pickup_plan["stops"]], [hazard_id])
 
     def test_request_can_save_default_contact_number(self):
         response = self.client.post(

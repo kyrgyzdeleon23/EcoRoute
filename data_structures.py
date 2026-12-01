@@ -15,6 +15,8 @@ class Graph:
             self.adj[name] = []
 
     def add_edge(self, u, v, weight):
+        if weight < 0:
+            raise ValueError("Edge weights must be non-negative")
         self.add_station(u)
         self.add_station(v)
         self.adj[u].append((v, weight))
